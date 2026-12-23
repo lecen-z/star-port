@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的星港 · 九盏星灯</title>
+<style>
+  * { box-sizing:border-box }
+  body {
+    margin:0; min-height:100vh; display:grid; place-items:center; color:#f3f8ff;
+    background:radial-gradient(ellipse at 50% 15%,#153e58,transparent 62%),#071422;
+    font:16px/1.6 "Microsoft YaHei",system-ui,sans-serif;
+  }
+  body:before {
+    content:""; position:fixed; inset:0; pointer-events:none; opacity:.32;
+    background-image:radial-gradient(#b8e5ff 1px, transparent 1.5px),radial-gradient(#a1deec 1px,transparent 1.3px);
+    background-size:89px 103px,153px 135px; background-position:8px 48px, -44px 10px;
+  }
+  main { position:relative; width:min(92vw,420px); padding:24px 0; text-align:center }
+  h1 { margin:0; font-size:clamp(30px,8vw,42px); letter-spacing:.12em; line-height:1.3 }
+  .orbit { display:block; width:90px; margin:0 auto 6px }
+  p { margin:8px 0; color:#c9e1ef; font-size:14px }
+  header { display:flex; justify-content:space-between; align-items:center; margin:20px 2px 10px; font-size:15px; font-variant-numeric:tabular-nums }
+  #level { color:#89f3de; font-weight:bold }
+  #board {
+    width:100%; display:grid; grid-template-columns:repeat(3,1fr); padding:3.8%; gap:10px;
+    background:#101e32; border:1px solid #36516c; box-shadow:0 14px 50px #04101e88; border-radius:26px;
+  }
+  button { font:inherit; color:inherit; border-radius:13px; cursor:pointer; border:1px solid #416078; background:#142c43; min-height:46px; touch-action:manipulation }
+  button:disabled { cursor:default; color:#8299aa }
+  button:focus-visible { outline:3px solid #fff; outline-offset:3px }
+  #board button {
+    display:grid; place-items:center; aspect-ratio:1; padding:0; color:#819bba;
+    background:linear-gradient(150deg,#233b54,#142a42); border-color:#36516c;
+    box-shadow:inset 0 -4px #08182866; border-radius:17%; transition:background .15s,transform .15s;
+  }
+  #board svg { width:58%; display:block }
+  #board .lit {
+    color:#9f5210; background:radial-gradient(circle at 50% 40%,#fff8bc,#ffd978 70%,#efa858);
+    box-shadow:inset 0 -4px #c98144,0 0 18px #ffc85527; border-color:#ffeda0;
+  }
+  #board .lit .dark, #board button:not(.lit) .sun {display:none}
+  #board .tip { outline:3px dashed #80ffdf; outline-offset:2px }
+  button:not(:disabled):active { transform:scale(.95) }
+  @media (hover:hover) { button:not(:disabled):hover {filter:brightness(1.15)} }
+  #status { display:grid; place-items:center; min-height:50px; color:#a7f7e5; font-size:14px; margin:6px 0 }
+  footer { display:grid; grid-template-columns:1fr 1fr 1.4fr; gap:8px }
+  #action { background:#89f3de; color:#093537; font-weight:bold; border-color:#89f3de }
+  @media (max-height:750px) { main {width:min(92vw,350px);padding:10px 0} .orbit {width:60px} header{margin-top:10px} h1 {font-size:30px} }
+  @media (prefers-reduced-motion:reduce) { #board button {transition:none} }
+</style>
+</head>
+<body>
+<main>
+  <svg class="orbit" viewBox="0 0 100 44" fill="none" aria-hidden="true">
+    <ellipse cx="50" cy="22" rx="46" ry="9" transform="rotate(-15 50 22)" stroke="#83dacd" stroke-width="1.4"/>
+    <circle cx="84" cy="7" r="3" fill="#a4fff0"/>
+    <path d="M50 1 Q52 20 71 22 Q52 24 50 43 Q48 24 29 22 Q48 20 50 1" fill="#ffe594"/>
+  </svg>
+  <h1>我的星港</h1>
+  <p>点一盏灯，它和上下左右的灯都会切换亮暗。<br>在步数用完前，点亮全部九盏灯。</p>
+  <header><span id="level"></span><span id="moves"></span></header>
+  <div id="board" role="group" aria-label="三行三列星灯"></div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <footer>
+    <button id="undo">撤销</button>
+    <button id="retry">重玩本关</button>
+    <button id="action">提示一步</button>
+  </footer>
+</main>
+<script>
+  // D 课练习：只改下一行的数字，先在新分支把 8 改为 12。
+  const MOVE_LIMIT = 8;
+
+  // 从已点亮的棋盘反推谜面。格子编号从左到右、从上到下为 0 到 8。
+  const levels = [
+    ['启航', [4]],
+    ['双子', [0, 8]],
+    ['潮汐', [1, 6, 8]],
+    ['四方', [0, 2, 6, 8]],
+    ['星环', [1, 3, 4, 5, 7]],
+    ['归港', [0, 1, 3, 5, 7, 8]]
+  ];
+  const allOn = 511; // 九个二进制位分别对应九盏灯。
+  const board = document.getElementById('board');
+  const level = document.getElementById('level');
+  const moves = document.getElementById('moves');
+  const statusLine = document.getElementById('status');
+  const undo = document.getElementById('undo');
+  const retry = document.getElementById('retry');
+  const action = document.getElementById('action');
+  let stage = 0;
+  let lights;
+  let historyStack = [];
+  let tip = -1;
+
+  function toggle(state, i) {
+    let result = state ^ (1 << i);
+    if (i >= 3) result ^= 1 << (i - 3);
+    if (i < 6) result ^= 1 << (i + 3);
+    if (i % 3 !== 0) result ^= 1 << (i - 1);
+    if (i % 3 !== 2) result ^= 1 << (i + 1);
+    return result;
+  }
+
+  // 每盏灯按两次会复原，枚举 512 种组合就能找到最短解。
+  function solution(state) {
+    let best = null;
+    for (let mask = 0; mask < 512; mask++) {
+      let test = state;
+      const path = [];
+      for (let i = 0; i < 9; i++) {
+        if (mask & (1 << i)) {
+          path.push(i);
+          test = toggle(test, i);
+        }
+      }
+      if (test === allOn && (!best || path.length < best.length)) best = path;
+    }
+    return best;
+  }
+
+  const cells = Array.from({length:9}, (_,i) => {
+    const button = document.createElement('button');
+    button.innerHTML = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" aria-hidden="true">' +
+      '<g class="sun"><circle cx="32" cy="32" r="12" fill="#fff6c3"/><path d="M32 5v7 M32 52v7 M5 32h7 M52 32h7 M13 13l5 5 M46 46l5 5 M13 51l5 -5 M46 18l5 -5"/></g>' +
+      '<g class="dark"><path d="M34 11 A21 21 0 1 0 53 39 A18 18 0 0 1 34 11Z" stroke-linejoin="round"/><path d="M46 14v10 M41 19h10"/></g></svg>';
+    button.onclick = () => {
+      if (lights === allOn || historyStack.length >= MOVE_LIMIT) return;
+      historyStack.push(lights);
+      lights = toggle(lights, i);
+      tip = -1;
+      render();
+    };
+    board.appendChild(button);
+    return button;
+  });
+
+  function render() {
+    const remaining = MOVE_LIMIT - historyStack.length;
+    const won = lights === allOn;
+    const last = stage === levels.length - 1;
+    level.textContent = '第 ' + (stage + 1) + ' / ' + levels.length + ' 关 · ' + levels[stage][0];
+    moves.textContent = '剩余 ' + remaining + ' / ' + MOVE_LIMIT + ' 步';
+    cells.forEach((button, i) => {
+      const lit = Boolean(lights & (1 << i));
+      button.classList.toggle('lit', lit);
+      button.classList.toggle('tip', i === tip);
+      button.setAttribute('aria-label', '第' + (Math.floor(i/3)+1) + '行第' + (i%3+1) + '列，' + (lit?'亮':'暗') + (i===tip?'，建议点这里':''));
+      button.disabled = won || remaining === 0;
+    });
+    undo.disabled = historyStack.length === 0;
+    action.textContent = won ? (last ? '再玩一轮' : '下一关 →') : remaining ? '提示一步' : '再试一次';
+    if (won) {
+      statusLine.textContent = (last ? '六关全部点亮！' : '全部点亮！') + '本关用了 ' + historyStack.length + ' 步。';
+    } else if (remaining === 0) {
+      statusLine.textContent = '步数用完了。可以撤销，或重新挑战。';
+    } else if (tip >= 0) {
+      statusLine.textContent = '试试第 ' + (Math.floor(tip/3)+1) + ' 行第 ' + (tip%3+1) + ' 列。';
+    } else if (solution(lights).length > remaining) {
+      statusLine.textContent = '剩余步数不够了，试试撤销。';
+    } else {
+      statusLine.textContent = stage===0 && !historyStack.length ? '第一关只需一步，试试正中央的灯。' : '太阳代表亮灯，月亮代表熄灯。';
+    }
+  }
+
+  function restart() {
+    lights = levels[stage][1].reduce(toggle, allOn);
+    historyStack = [];
+    tip = -1;
+    render();
+  }
+
+  undo.onclick = () => {
+    if (!historyStack.length) return;
+    lights = historyStack.pop();
+    tip = -1;
+    render();
+  };
+  retry.onclick = restart;
+  action.onclick = () => {
+    if (lights === allOn) {
+      stage = (stage+1) % levels.length;
+      restart();
+    } else if (historyStack.length >= MOVE_LIMIT) {
+      restart();
+    } else {
+      const plan = solution(lights);
+      if (plan.length > MOVE_LIMIT - historyStack.length) {
+        statusLine.textContent = '最少还要 ' + plan.length + ' 步，请先撤销或重玩。';
+        return;
+      }
+      tip = plan[0];
+      render();
+    }
+  };
+  restart();
+</script>
+</body>
+</html>
